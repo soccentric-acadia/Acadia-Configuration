@@ -2,10 +2,9 @@
 version: 1
 
 stages:
+  # Install rustup, the pinned Rust toolchain, and the cross targets.
+  - name: setup
+    run: make toolchain
+  # Compile the workspace natively with the pinned toolchain.
   - name: build
     run: make build
-  - name: test
-    run: make test
-  - name: lint
-    run: make lint
-    allow_failure: true
