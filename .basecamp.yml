@@ -1,10 +1,12 @@
 # Basecamp pipeline. Stages run in order; the first failure stops the run.
+# Runs on a stock Ubuntu with make and Docker installed and the user in the
+# docker group. No sudo is used anywhere.
 version: 1
 
 stages:
-  # Install rustup, the pinned Rust toolchain, and the cross targets.
   - name: setup
-    run: make toolchain
-  # Compile the workspace natively with the pinned toolchain.
+    run: make setup
   - name: build
     run: make build
+  - name: test
+    run: make test

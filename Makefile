@@ -43,7 +43,20 @@ toolchain: ## Install rustup + the exact pinned toolchain (one-time host setup)
 
 # Prefer the standard rustup installation even when the caller's shell has not
 # sourced ~/.cargo/env; an explicit CARGO override still takes precedence.
-CARGO ?= $(if $(wildcard $(HOME)/.cargo/bin/cargo),$(HOME)/.cargo/bin/cargo,cargo)
+# Default build path is Docker: the official Rust image at the pinned
+# channel ships cargo, rustfmt, clippy and a C linker, so a stock host needs
+# only make + Docker (no sudo). BUILD_IN_DOCKER=0 uses the host toolchain.
+# RUSTUP_TOOLCHAIN stops rustup from installing the file's extra cross targets
+# into the image's read-only toolchain; `make cross`, `run` and
+# `run-mock` always use the host toolchain (they need real host access).
+BUILD_IN_DOCKER ?= 1
+RUST_IMAGE ?= rust:$(RUST_CHANNEL)-bookworm
+DOCKER_TTY := $(shell [ -t 0 ] && echo -t)
+DOCKER_CARGO = docker run --rm -i $(DOCKER_TTY) -u $(shell id -u):$(shell id -g) \
+	-e HOME=/tmp -e CARGO_HOME=/workspace/target/.cargo-home -e RUSTUP_TOOLCHAIN=$(RUST_CHANNEL) \
+	-e WEBCONFIG_PORT -v $(CURDIR):/workspace -w /workspace $(RUST_IMAGE) cargo
+HOST_CARGO := $(if $(wildcard $(HOME)/.cargo/bin/cargo),$(HOME)/.cargo/bin/cargo,cargo)
+CARGO ?= $(if $(filter 1,$(BUILD_IN_DOCKER)),$(DOCKER_CARGO),$(HOST_CARGO))
 WEBCONFIG_PORT ?= 8443
 export WEBCONFIG_PORT
 TARGETS := x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu armv7-unknown-linux-gnueabihf
@@ -171,7 +184,7 @@ run: ## Run the daemon against the real host (live /proc, real backends)
 	@mkdir -p data; \
 	WEBCONFIG_DATA_DIR="$$(pwd)/data" \
 	RUST_LOG=info \
-	$(CARGO) run -p webconfigd -- --
+	$(HOST_CARGO) run -p webconfigd -- --
 
 # Mock mode: run against a tempdir fake sysroot so no hardware is required and
 # no host side effects occur (spec §6). Vitals read as zeros; backends are
@@ -180,7 +193,7 @@ run-mock: ## Run against a tempdir fake sysroot (mock backends, no hardware)
 	WEBCONFIG_SYSROOT=$$(mktemp -d) \
 	WEBCONFIG_DATA_DIR=$$WEBCONFIG_SYSROOT/data \
 	RUST_LOG=info \
-	$(CARGO) run -p webconfigd -- --
+	$(HOST_CARGO) run -p webconfigd -- --
 
 # Stop the process holding the default daemon port, or an overridden
 # WEBCONFIG_PORT. A clear port is already in the desired state.
@@ -231,7 +244,7 @@ cross: ## Release cross-compile for the device targets (aarch64, armv7)
 	@set -e; \
 	for t in $(CROSS_TARGETS); do \
 		echo "==> cargo build --workspace --release --target $$t"; \
-		$(CARGO) build --workspace --release --target $$t; \
+		$(HOST_CARGO) build --workspace --release --target $$t; \
 		echo "==> $$t: target/$$t/release/webconfigd"; \
 	done
 
@@ -257,3 +270,20 @@ help: ## Show this help
 	@printf '\n'
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_.\/-]+:.*?## / { printf "    \033[36m%-24s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 	@printf '\n'
+
+# Host prerequisites. Never uses sudo: Docker must already be installed and
+# the current user must be in the docker group. Everything else (buildx,
+# emulation, toolchains) is fetched through Docker into $$HOME.
+.PHONY: setup docker-install
+setup: docker-install ## Prepare host: Docker access, buildx, emulation (no sudo)
+	@docker buildx version >/dev/null 2>&1 || { \
+		echo "Installing docker buildx plugin into $$HOME/.docker/cli-plugins..."; \
+		mkdir -p "$$HOME/.docker/cli-plugins" && \
+		c=$$(docker create docker/buildx-bin /buildx) && \
+		docker cp "$$c:/buildx" "$$HOME/.docker/cli-plugins/docker-buildx" && \
+		docker rm "$$c" >/dev/null; }
+	@echo "Host is ready."
+
+docker-install: ## Verify Docker is installed and usable without sudo
+	@command -v docker >/dev/null 2>&1 || { echo "ERROR: Docker is not installed. Ask an admin to install it and add $$(id -un) to the docker group."; exit 1; }
+	@docker info >/dev/null 2>&1 || { echo "ERROR: cannot reach the Docker daemon as $$(id -un). Add this user to the docker group."; exit 1; }
