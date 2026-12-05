@@ -43,14 +43,14 @@ toolchain: ## Install rustup + the exact pinned toolchain (one-time host setup)
 
 # Prefer the standard rustup installation even when the caller's shell has not
 # sourced ~/.cargo/env; an explicit CARGO override still takes precedence.
-# Default build path is Docker: the official Rust image at the pinned
-# channel ships cargo, rustfmt, clippy and a C linker, so a stock host needs
+# Default build path is Docker: docker/rust-build.Dockerfile (official Rust
+# image at the pinned channel + protoc) ships cargo, rustfmt, clippy, a linker, so a stock host needs
 # only make + Docker (no sudo). BUILD_IN_DOCKER=0 uses the host toolchain.
 # RUSTUP_TOOLCHAIN stops rustup from installing the file's extra cross targets
 # into the image's read-only toolchain; `make cross`, `run` and
 # `run-mock` always use the host toolchain (they need real host access).
 BUILD_IN_DOCKER ?= 1
-RUST_IMAGE ?= rust:$(RUST_CHANNEL)-bookworm
+RUST_IMAGE ?= acadia-configuration-build:$(RUST_CHANNEL)
 DOCKER_TTY := $(shell [ -t 0 ] && echo -t)
 DOCKER_CARGO = docker run --rm -i $(DOCKER_TTY) -u $(shell id -u):$(shell id -g) \
 	-e HOME=/tmp -e CARGO_HOME=/workspace/target/.cargo-home -e RUSTUP_TOOLCHAIN=$(RUST_CHANNEL) \
@@ -287,3 +287,12 @@ setup: docker-install ## Prepare host: Docker access, buildx, emulation (no sudo
 docker-install: ## Verify Docker is installed and usable without sudo
 	@command -v docker >/dev/null 2>&1 || { echo "ERROR: Docker is not installed. Ask an admin to install it and add $$(id -un) to the docker group."; exit 1; }
 	@docker info >/dev/null 2>&1 || { echo "ERROR: cannot reach the Docker daemon as $$(id -un). Add this user to the docker group."; exit 1; }
+
+# Cargo targets need the build container first when building in Docker.
+.PHONY: rust-image
+ifeq ($(BUILD_IN_DOCKER),1)
+build release test lint fmt vendor check: rust-image
+endif
+rust-image: docker-install ## Build the cargo build container (once per pinned channel)
+	@docker image inspect $(RUST_IMAGE) >/dev/null 2>&1 || \
+		docker build --build-arg RUST_VERSION=$(RUST_CHANNEL) -t $(RUST_IMAGE) -f docker/rust-build.Dockerfile docker
